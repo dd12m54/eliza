@@ -1,0 +1,28 @@
+name: Dot fork capture smoke
+on:
+  push:
+    branches: [dot-ci/capture-smoke-20261204]
+    paths: [.github/workflows/dot-capture-smoke.yml]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Capture a pair of synthetic smoke images
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/dot-capture"
+          for stage in before after; do
+            printf '<!doctype html><meta charset="utf-8"><title>Capture smoke</title><h1>Capture smoke: %s</h1><p>Synthetic fixture; not application evidence.</p>\n' "$stage" > "$RUNNER_TEMP/dot-capture/$stage.html"
+            google-chrome --headless --disable-gpu --window-size=900,600 --screenshot="$RUNNER_TEMP/dot-capture/$stage.png" "file://$RUNNER_TEMP/dot-capture/$stage.html"
+            test -s "$RUNNER_TEMP/dot-capture/$stage.png"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-capture-smoke
+          path: ${{ runner.temp }}/dot-capture/*.png
+          if-no-files-found: error
+          retention-days: 3
