@@ -54,8 +54,51 @@ module node {
       await rm(directory, { recursive: true, force: true })
     }
   }
+
+  export async function usingManualVttCaptions(run: (requests: readonly string[]) => Promise<void>): Promise<void> {
+    const directory = await mkdtemp(join(tmpdir(), "eliza-video-fixture-"))
+    const { PATH: previousPath } = process.env
+    const lookup = dns.promises.lookup
+    const request = https.request
+    const connect = Socket.prototype.connect
+    const host = "audio-fixture.test"
+    const requests: string[] = []
+    const captions = "WEBVTT\nKind: captions\nLanguage: en\n\n00:00:00.000 --> 00:00:02.000\nHello world\n\n00:00:02.000 --> 00:00:04.000\n42\n"
+    const body = JSON.stringify({ id: "fixture", title: "Offline video", subtitles: { en: [{ ext: "vtt", url: `https://${host}/captions` }] }, formats: [] })
+    try {
+      await writeFile(join(directory, "yt-dlp"), `#!/usr/bin/env node\nif (!process.argv.includes("--skip-download")) process.exit(1);\nprocess.stdout.write(${JSON.stringify(body)});\n`, { mode: 0o700 })
+      process.env.PATH = `${directory}${delimiter}${previousPath ?? ""}`
+      Reflect.set(Socket.prototype, "connect", () => { throw new Error("The video fixture cannot open external sockets") })
+      Reflect.set(dns.promises, "lookup", async (name: string) => {
+        if (name !== host) throw new Error("Unexpected video fixture DNS lookup")
+        return [{ address: "93.184.216.34", family: 4 }]
+      })
+      Reflect.set(https, "request", (options: https.RequestOptions, receive: (message: IncomingMessage) => void) => {
+        if (options.hostname !== host || options.path !== "/captions" || typeof options.lookup !== "function") throw new Error("Unexpected video fixture request")
+        return Object.assign(new EventEmitter(), { end: () => {
+          requests.push(options.path ?? "")
+          const response = new IncomingMessage(new Socket())
+          response.statusCode = 200
+          response.headers = { "content-length": String(Buffer.byteLength(captions)), "content-type": "text/vtt" }
+          receive(response)
+          response.push(Buffer.from(captions))
+          response.push(null)
+        } })
+      })
+      syncBuiltinESMExports()
+      await run(requests)
+    } finally {
+      Reflect.set(Socket.prototype, "connect", connect)
+      Reflect.set(dns.promises, "lookup", lookup)
+      Reflect.set(https, "request", request)
+      syncBuiltinESMExports()
+      if (previousPath === undefined) delete process.env.PATH
+      else process.env.PATH = previousPath
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
 }
-import { usingOversizedAudio } from node
+import { usingManualVttCaptions, usingOversizedAudio } from node
 
 const timedText = (language: string, ext: string) => ({ ext, url: `https://www.youtube.com/api/timedtext?lang=${language}&fmt=${ext}` })
 const asrUrl = "https://www.youtube.com/api/timedtext?kind=asr&lang=en&fmt=json3"
@@ -89,6 +132,16 @@ describe("Read metadata and captions from a video (spec/video/index.md, \"Story:
       try {
         const result = await service.transcribe("https://www.youtube.com/watch?v=fixture").catch((failure: unknown) => failure)
         assert.deepStrictEqual([requests, result instanceof VideoFailure && result.reason], [["/clip"], "Video media could not be downloaded."])
+      } finally { await runtime.stop() }
+    })
+  })
+  it('Read a manual WebVTT transcript without its header lines (spec/video/index.md, "Manual English captions outrank automatic English captions and audio")', async () => {
+    await usingManualVttCaptions(async (requests) => {
+      const runtime = new AgentRuntime({ enableAutonomy: false })
+      const service = await VideoService.start(runtime)
+      try {
+        const result = await service.transcribe("https://www.youtube.com/watch?v=fixture")
+        assert.deepStrictEqual([requests, result], [["/captions"], "Hello world 42"])
       } finally { await runtime.stop() }
     })
   })
